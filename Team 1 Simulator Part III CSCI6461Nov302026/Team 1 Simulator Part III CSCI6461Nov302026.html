@@ -338,9 +338,9 @@ function store(){
   let addr = getMAR(); if(addr === null) return;
   let valText = normalize(mbrBox.value,6);
   mbrBox.value = valText;
-  memory[addr] = parseInt(valText, 8) & 0xFFFF;
+  storeWord(addr, parseInt(valText, 8) & 0xFFFF, cache_nrows, cache_ncols);
 }
-function load(){ let addr = getMAR(); if(addr === null) return; setMBR(memory[addr] || 0); }
+function load(){ let addr = getMAR(); if(addr === null) return; setMBR(getWord(addr, cache_nrows, cache_ncols).value); }
 function storePlus(){ store(); incrementMAR(); }
 function loadPlus(){ incrementMAR(); load(); }
 
@@ -350,8 +350,8 @@ function stopRun(){ running = false; if(runTimer){ clearInterval(runTimer); runT
 function machineFault(code){
   // code is the visible MFR bit pattern: 0001 reserved, 0010 trap, 0100 opcode, 1000 beyond memory.
   setMFRBits(code);
-  memory[4] = (currentInstructionAddress ?? getPC()) & 0x0FFF; // save address of faulting instruction
-  const handler = memory[1] & 0x0FFF;  // location 1 points to machine fault handler
+  storeWord(4, (currentInstructionAddress ?? getPC()) & 0x0FFF, cache_nrows, cache_ncols);
+  const handler = getWord(1, cache_nrows, cache_ncols).value & 0x0FFF;
   if(handler >= 6 && handler < memory.length){
     setPC(handler);
   }else{
@@ -464,8 +464,8 @@ terminalInput.addEventListener("keydown", e => { if(e.key === "Enter"){ e.preven
 terminalClearBtn.onclick = () => { resetWordSearch(); };
 
 /*Word search code*/
-var paragraphOffset = 50
-var paragraphLength = -1
+const paragraphOffset = 50;
+let paragraphLength = -1;
 
 function resetWordSearch(){
 	paragraphLength = -1
@@ -478,44 +478,45 @@ else {terminalOutput.value = "Click init button to load file with paragraph\n";}
 }
 initializeWordSearch()
 
-function loadTextIntoMemory(text, offset) { 
-for (var i=0; i<text.length; i++) {
-memory[i+paragraphOffset] = text.charCodeAt(i)
-}
-paragraphLength = text.length
-initializeWordSearch()
+function loadTextIntoMemory(text) {
+  const capacity = memory.length - paragraphOffset;
+  if (!text.trim()) throw new Error("The paragraph is empty.");
+  if (text.length > capacity) {
+    throw new Error("The paragraph exceeds the limit of " + capacity + " UTF-16 code units.");
+  }
+
+  resetMachine();
+  for (let i = 0; i < text.length; i++) {
+    memory[paragraphOffset + i] = text.charCodeAt(i);
+  }
+  paragraphLength = text.length;
+  initializeWordSearch();
 }
 
 function readTextFromMemory() { 
-var arr = []
-for (var i=0; i<paragraphLength; i++) {
-var ea = i + paragraphOffset
-arr[i] = getWord(ea, 8, 4).value
-}
-var result = String.fromCharCode(...arr)
-console.log("par: " + result)
-return result;
+  const characters = [];
+  for (let i = 0; i < paragraphLength; i++) {
+    characters.push(getWord(paragraphOffset + i, cache_nrows, cache_ncols).value);
+  }
+  return String.fromCharCode(...characters);
 }
 
 function wordSearch(text, targetWord) {
-sentences = text.split('. ')
-sentenceFound = []
-wordFound = []
-for (var i=0; i<sentences.length; i++) {
-var words = sentences[i].split(' ')
-for (var j=0; j<words.length; j++) {
-if (targetWord.toUpperCase()==words[j].toUpperCase()) {
-sentenceFound.push(i)
-wordFound.push(j)}
-}}
-var result = ''
-for (var i=0; i<sentenceFound.length; i++) {
-var s = sentenceFound[i] + 1
-var w = wordFound[i] + 1
-result = result + "Sentence " + s + ", Word " + w + "\n"
-}
-if (sentenceFound.length==0) {result = "Not found"}
-return 'Search results for "' + targetWord + '":\n' + result
+  const query = targetWord.trim();
+  if (!query) return "Type a word to search for.";
+
+  const target = query.toLowerCase();
+  const matches = [];
+  const sentences = text.trim().split(/[.!?]+(?:\s+|$)/);
+  sentences.forEach((sentence, sentenceIndex) => {
+    const words = sentence.match(/[\p{L}\p{M}\p{N}]+(?:['’-][\p{L}\p{M}\p{N}]+)*/gu) || [];
+    words.forEach((word, wordIndex) => {
+      if (word.toLowerCase() === target) {
+        matches.push(`Sentence ${sentenceIndex + 1}, Word ${wordIndex + 1}`);
+      }
+    });
+  });
+  return `Search results for "${query}":\n${matches.join("\n") || "Not found"}`;
 }
 
 /*Cache functions*/
@@ -672,11 +673,11 @@ function executeInstruction(instr){
 
     case "30": { // TRAP code
       if(f.trapCode < 0 || f.trapCode > 15){ machineFault(2); return; }
-      memory[2] = getPC() & 0x0FFF;
-      const tableBase = memory[0] & 0x0FFF;
+      storeWord(2, getPC() & 0x0FFF, cache_nrows, cache_ncols);
+      const tableBase = getWord(0, cache_nrows, cache_ncols).value & 0x0FFF;
       const entryAddr = (tableBase + f.trapCode) & 0x0FFF;
       if(!checkMemoryAddress(entryAddr)) return;
-      const target = memory[entryAddr] & 0x0FFF;
+      const target = getWord(entryAddr, cache_nrows, cache_ncols).value & 0x0FFF;
       if(!checkMemoryAddress(target, true)) return;
       setPC(target);
       return;
@@ -787,7 +788,8 @@ function loadMemoryFromText(text){
 }
 function resetMachine(){
   stopRun();
-  for(let i=0;i<memory.length;i++) memory[i]=0, resetCache();
+  memory.fill(0);
+  resetCache();
   document.querySelectorAll('input').forEach(inp => {
     if(inp === terminalInput) return;
     if(inp === pcBox || inp === marBox) inp.value = "0000";
@@ -800,7 +802,6 @@ function resetMachine(){
   updateWord();
 }
 function initLoad(){
-  resetMachine();
   const fileInput = document.createElement("input");
   fileInput.type = "file";
   fileInput.accept = ".asm,.txt,text/plain";
@@ -808,9 +809,17 @@ function initLoad(){
     const file = event.target.files && event.target.files[0];
     if(!file) return;
     const reader = new FileReader();
-    reader.onload = () => { try{loadTextIntoMemory(String(reader.result || ""), paragraphOffset); alert("File load complete."); 
-	} catch(err){ alert("Load failed: " + err.message); } };
+    reader.onload = () => {
+      try {
+        loadTextIntoMemory(String(reader.result || ""));
+        alert("File load complete.");
+      } catch (err) {
+        alert("Load failed: " + err.message);
+      }
+    };
     reader.onerror = () => alert("Load failed: could not read file.");
+    reader.onloadend = () => { initBtn.disabled = false; };
+    initBtn.disabled = true;
     reader.readAsText(file);
   };
   fileInput.click();
